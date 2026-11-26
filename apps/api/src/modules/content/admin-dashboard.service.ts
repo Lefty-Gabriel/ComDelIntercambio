@@ -211,6 +211,13 @@ export class AdminDashboardService {
         const courseLessons = lessons.filter((lesson) =>
           moduleIds.has(lesson.module_id),
         );
+        const contentEnrollments = activeEnrollments.filter(
+          (enrollment) => enrollment.course_id === course.id && enrollment.can_view_content !== false,
+        );
+        const expected = contentEnrollments.length * courseLessons.length;
+        const completed = completedProgress.filter(
+          (item) => lessonCourseId.get(item.lesson_id) === course.id,
+        ).length;
         return {
           id: course.id,
           title: course.title,
@@ -226,6 +233,7 @@ export class AdminDashboardService {
           mentorAvatar: mentor?.avatar_url || '',
           totalModulesCount: courseModules.length,
           totalLessonsCount: courseLessons.length,
+          averageCompletionRate: expected ? Math.round((completed / expected) * 100) : null,
           estimatedMinutes: courseLessons.reduce(
             (total, lesson) => total + (lesson.duration_minutes || 0),
             0,

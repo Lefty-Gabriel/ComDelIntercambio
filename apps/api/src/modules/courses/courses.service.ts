@@ -77,7 +77,7 @@ export class CoursesService {
     input: {
       title: string;
       description?: string;
-      contentType?: 'course' | 'masterclass' | 'workshop';
+      contentType?: string;
       docenteId?: string;
       category?: string;
       level?: string;
@@ -118,7 +118,7 @@ export class CoursesService {
         category: input.category?.trim() || '',
         level: input.level?.trim() || '',
         description: input.description ?? '',
-        content_type: input.contentType || 'course',
+        content_type: input.contentType?.trim() || 'course',
         docente_id: input.docenteId || null,
         created_by: user.id,
       })

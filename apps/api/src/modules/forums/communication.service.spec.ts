@@ -7,6 +7,13 @@ import {
 } from './communication.dto.js';
 const actor = (role: string) => ({ id: 'actor', role }) as any;
 describe('authenticated communication boundaries', () => {
+  it('adds avatars only for contacts returned by the authorized assignment lookup', async () => {
+    const rpc = vi.fn(async () => ({ data: [{ id: 'student-1', name: 'Ana' }], error: null }));
+    const lookup = vi.fn(async () => ({ data: [{ id: 'student-1', avatar_url: 'https://example.com/ana.jpg' }], error: null }));
+    const service = new CommunicationService({ client: { schema: (name: string) => name === 'courses' ? { rpc } : { from: () => ({ select: () => ({ in: lookup }) }) } } } as any);
+    expect(await service.chat(actor('mentor'), 'contacts')).toEqual([{ id: 'student-1', name: 'Ana', avatarUrl: 'https://example.com/ana.jpg' }]);
+    expect(lookup).toHaveBeenCalledWith('id', ['student-1']);
+  });
   const setup = () => {
     const rpc = vi.fn(async () => ({
       data: [{ id: 'server-id' }],

@@ -111,7 +111,7 @@ export class AdministrationService {
       .update({
         title: input.title.trim(),
         description: input.description?.trim() || '',
-        content_type: input.contentType || 'course',
+        content_type: input.contentType?.trim() || 'course',
         category: input.category?.trim() || '',
         level: input.level?.trim() || '',
         docente_id: input.docenteId || null,

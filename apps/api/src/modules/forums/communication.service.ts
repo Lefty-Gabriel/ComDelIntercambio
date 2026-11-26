@@ -44,12 +44,20 @@ export class CommunicationService {
       throw new ForbiddenException(
         'Only assigned students and mentors can access private messages',
       );
-    return this.call('mentor_chat_action', {
+    const result = await this.call('mentor_chat_action', {
       p_actor_id: user.id,
       p_action: action,
       p_student_id: studentId,
       p_body: input.body?.trim() ?? null,
       p_expected_mentor_id: input.mentorId ?? null,
     });
+    if (action !== 'contacts' || !Array.isArray(result) || !result.length) return result;
+    const ids = [...new Set(result.map((contact) => contact.id).filter(Boolean))];
+    if (!ids.length) return result;
+    const { data, error } = await this.supabase.client.schema('iam').from('profiles')
+      .select('id,avatar_url').in('id', ids);
+    if (error) throw new BadRequestException(error.message);
+    const avatars = new Map((data || []).map((profile) => [profile.id, profile.avatar_url]));
+    return result.map((contact) => ({ ...contact, avatarUrl: avatars.get(contact.id) || '' }));
   }
 }

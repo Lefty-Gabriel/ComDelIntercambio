@@ -97,5 +97,6 @@ describe('AdminDashboardService', () => {
       courseTitle: 'Course',
       lessonTitle: 'Lesson 1',
     });
+    expect(dashboard.courses[0].averageCompletionRate).toBe(50);
   });
 });

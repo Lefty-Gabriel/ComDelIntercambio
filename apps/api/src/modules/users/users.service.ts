@@ -76,14 +76,19 @@ export class UsersService {
     return (data as ProfileRow[]).map((row) => ({ ...this.mapProfile(row), mentorId: byStudent.get(row.id) || null }));
   }
 
-  async assignMentor(studentId: string, mentorId: string, user: AuthenticatedUser) {
+  async assignMentor(studentId: string, mentorId: string | null, user: AuthenticatedUser) {
     if (user.role !== 'admin') throw new ForbiddenException('Administrator access required');
     const { data: profiles, error: profileError } = await this.supabase.client
-      .schema('iam').from('profiles').select('id, role').in('id', [studentId, mentorId]);
+      .schema('iam').from('profiles').select('id, role').in('id', mentorId === null ? [studentId] : [studentId, mentorId]);
     if (profileError) throw new BadRequestException(profileError.message);
     if (!profiles?.some(row => row.id === studentId && row.role === 'estudiante') ||
-        !profiles?.some(row => row.id === mentorId && row.role === 'mentor'))
+        (mentorId !== null && !profiles?.some(row => row.id === mentorId && row.role === 'mentor')))
       throw new BadRequestException('Selecciona un estudiante y un mentor válidos');
+    if (mentorId === null) {
+      const { error } = await this.supabase.client.schema('iam').from('student_mentors').delete().eq('student_id', studentId);
+      if (error) throw new BadRequestException(error.message);
+      return { studentId, mentorId: null };
+    }
     const { data, error } = await this.supabase.client.schema('iam').from('student_mentors')
       .upsert({ student_id: studentId, mentor_id: mentorId, assigned_by: user.id, updated_at: new Date().toISOString() }, { onConflict: 'student_id' })
       .select('student_id, mentor_id').single();

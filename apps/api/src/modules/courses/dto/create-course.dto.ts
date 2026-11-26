@@ -1,12 +1,14 @@
-import { IsUUID, IsIn, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsUUID, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class CreateCourseDto {
   @IsOptional() @IsString() category?: string;
   @IsOptional() @IsString() level?: string;
   @IsOptional() @IsUUID() docenteId?: string;
   @IsOptional()
-  @IsIn(['course', 'masterclass', 'workshop'])
-  contentType?: 'course' | 'masterclass' | 'workshop';
+  @IsString()
+  @Matches(/\S/, { message: 'Escribe un tipo de contenido válido' })
+  @MaxLength(80)
+  contentType?: string;
 
   @IsString()
   @MinLength(3)
