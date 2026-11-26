@@ -33,9 +33,21 @@ interface ProfileRow {
 export class AuthService {
   constructor(private readonly supabase: SupabaseService) {}
   async recoverPassword(email: string) {
-    const frontend = (
-      process.env.FRONTEND_URL || 'http://localhost:5174'
-    ).replace(/\/$/, '');
+    const configuredFrontend = process.env.FRONTEND_URL?.trim() ||
+      (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:5174');
+    let frontend: string;
+    try {
+      const url = new URL(configuredFrontend);
+      if (url.origin !== configuredFrontend.replace(/\/$/, '') ||
+          !['http:', 'https:'].includes(url.protocol) ||
+          (process.env.NODE_ENV === 'production' &&
+            (url.protocol !== 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) {
+        throw new Error('Invalid frontend origin');
+      }
+      frontend = url.origin;
+    } catch {
+      throw new ServiceUnavailableException('La recuperación de contraseña no está configurada. Contacta con administración.');
+    }
     const challenge = randomBytes(32).toString('hex');
     const stored = await this.supabase.client
       .schema('iam')

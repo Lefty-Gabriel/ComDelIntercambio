@@ -39,6 +39,26 @@ describe('password recovery', () => {
       ),
     });
   });
+  it('sends recovery links to the configured public frontend', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('FRONTEND_URL', 'https://comunidad-front.vercel.app');
+    try {
+      const { service, resetPasswordForEmail } = setup();
+      await service.recoverPassword('user@example.com');
+      expect(resetPasswordForEmail).toHaveBeenCalledWith('user@example.com', {
+        redirectTo: expect.stringMatching(/^https:\/\/comunidad-front\.vercel\.app\/recuperar-contrasena\?challenge=[a-f0-9]{64}$/),
+      });
+    } finally { vi.unstubAllEnvs(); }
+  });
+  it('does not send localhost links in production', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('FRONTEND_URL', 'http://localhost:5174');
+    try {
+      const { service, resetPasswordForEmail } = setup();
+      await expect(service.recoverPassword('user@example.com')).rejects.toThrow('La recuperación de contraseña no está configurada');
+      expect(resetPasswordForEmail).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
   it('updates only the identity verified by Supabase', async () => {
     const { service, getUser, updateUserById } = setup();
     await service.resetPassword(
