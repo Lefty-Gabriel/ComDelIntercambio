@@ -1,17 +1,20 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   UnauthorizedException,
   HttpException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { frontendOrigin } from '../../common/frontend-origin.js';
+import { resendConfig, sendResendEmail } from '../../common/resend-mail.js';
 import { SupabaseService } from '../../common/supabase/supabase.service.js';
 import type { AuthenticatedUser } from './auth.types.js';
-import { ROLES } from './auth.types.js';
+import { INVITATION_ROLES, ROLES } from './auth.types.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type { UpdateProfileDto } from './dto/update-profile.dto.js';
-import { randomBytes } from 'node:crypto';
 import { LoginSecurity, securityKey } from './login-security.js';
+import { consumePasswordChallenge, createPasswordChallenge } from './password-link-challenge.js';
 
 interface ProfileRow {
   id: string;
@@ -29,79 +32,95 @@ interface ProfileRow {
   created_at: string;
 }
 
+const recoveryResponse = {
+  message: 'Si el correo está registrado, recibirás un enlace para recuperar tu contraseña.',
+};
+const invalidRecovery = 'El enlace no es válido o ha vencido. Solicita uno nuevo.';
+
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(private readonly supabase: SupabaseService) {}
   async recoverPassword(email: string) {
-    const configuredFrontend = process.env.FRONTEND_URL?.trim() ||
-      (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:5174');
-    let frontend: string;
-    try {
-      const url = new URL(configuredFrontend);
-      if (url.origin !== configuredFrontend.replace(/\/$/, '') ||
-          !['http:', 'https:'].includes(url.protocol) ||
-          (process.env.NODE_ENV === 'production' &&
-            (url.protocol !== 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) {
-        throw new Error('Invalid frontend origin');
-      }
-      frontend = url.origin;
-    } catch {
+    const frontend = frontendOrigin();
+    if (!frontend) {
       throw new ServiceUnavailableException('La recuperación de contraseña no está configurada. Contacta con administración.');
     }
-    const challenge = randomBytes(32).toString('hex');
-    const stored = await this.supabase.client
-      .schema('iam')
-      .from('password_recovery_challenges')
-      .insert({
-        key: securityKey('recovery', challenge),
-        account_key: securityKey('account', email),
+    const address = email.trim().toLowerCase();
+    const config = resendConfig();
+    if (config) {
+      const { data: allowed, error } = await this.supabase.client.schema('iam')
+        .rpc('allow_auth_request', {
+          p_key: securityKey('recover-email', address),
+          p_limit: 1,
+          p_seconds: 60,
+        });
+      if (error) throw new ServiceUnavailableException('No se pudo preparar la recuperación. Intenta nuevamente.');
+      // Return the same response without waiting for the account lookup or email delivery.
+      if (allowed) void this.sendRecoveryEmail(address, frontend, config).catch(() => {
+        this.logger.warn('The password recovery email could not be prepared.');
       });
-    if (stored.error)
-      throw new ServiceUnavailableException(
-        'No se pudo preparar la recuperación. Intenta nuevamente.',
-      );
-    const { error } = await this.supabase.anon.auth.resetPasswordForEmail(
-      email.trim().toLowerCase(),
-      {
-        redirectTo: `${frontend}/recuperar-contrasena?challenge=${challenge}`,
-      },
-    );
+      return recoveryResponse;
+    }
+
+    const challenge = await createPasswordChallenge(this.supabase, 'recovery', address);
+    const { error } = await this.supabase.anon.auth.resetPasswordForEmail(address, {
+      redirectTo: `${frontend}/recuperar-contrasena?challenge=${challenge}`,
+    });
     if (error)
       throw new BadRequestException(
         'No se pudo enviar el enlace. Espera unos minutos e intenta nuevamente.',
       );
-    return {
-      message:
-        'Si el correo está registrado, recibirás un enlace para recuperar tu contraseña.',
-    };
+    return recoveryResponse;
   }
+
+  private async sendRecoveryEmail(email: string, frontend: string, config: NonNullable<ReturnType<typeof resendConfig>>) {
+    const { data, error } = await this.supabase.client.auth.admin.generateLink({ type: 'recovery', email });
+    if (error?.code === 'user_not_found' || error?.status === 404) return;
+    if (error || !data.properties?.hashed_token) {
+      this.logger.warn(`Supabase could not generate a password recovery link (${error?.status ?? 'unexpected response'}).`);
+      return;
+    }
+
+    const challenge = await createPasswordChallenge(this.supabase, 'recovery', email);
+    const link = new URL('/recuperar-contrasena', frontend);
+    // Opening the link does not consume it. Verification starts when the form is submitted.
+    link.hash = new URLSearchParams({ token: data.properties.hashed_token, challenge }).toString();
+    await sendResendEmail(config, {
+      to: email,
+      subject: 'Restablece tu contraseña de Traction',
+      text: `Hola,\n\nAbre este enlace para elegir una nueva contraseña de Traction:\n\n${link.href}\n\nEl enlace vence en una hora y solo se puede usar una vez. Si no solicitaste el cambio, puedes ignorar este correo.`,
+    });
+  }
+
   async resetPassword(
     accessToken: string,
     password: string,
     challenge?: string,
   ) {
     const { data, error } = await this.supabase.anon.auth.getUser(accessToken);
-    if (error || !data.user)
-      throw new UnauthorizedException(
-        'El enlace no es válido o ha vencido. Solicita uno nuevo.',
-      );
-    if (!challenge || !data.user.email) {
+    if (error || !data.user) throw new UnauthorizedException(invalidRecovery);
+    return this.completePasswordRecovery(data.user, password, challenge);
+  }
+
+  async resetPasswordWithLink(token: string, password: string, challenge: string) {
+    const user = await this.verifyPasswordLink(this.supabase.anon.auth, token, invalidRecovery);
+    return this.completePasswordRecovery(user, password, challenge);
+  }
+
+  private async completePasswordRecovery(user: { id: string; email?: string }, password: string, challenge?: string) {
+    if (!challenge || !user.email) {
       throw new UnauthorizedException(
         'Solicita un enlace de recuperación para cambiar la contraseña.',
       );
     }
-    const consumed = await this.supabase.client
-      .schema('iam')
-      .rpc('consume_recovery_challenge', {
-        p_key: securityKey('recovery', challenge),
-        p_account_key: securityKey('account', data.user.email),
-      });
-    if (consumed.error || !consumed.data)
+    if (!await consumePasswordChallenge(this.supabase, 'recovery', user.email, challenge))
       throw new UnauthorizedException(
         'El enlace ya se utilizó o ha vencido. Solicita uno nuevo.',
       );
     const updated = await this.supabase.client.auth.admin.updateUserById(
-      data.user.id,
+      user.id,
       { password },
     );
     if (updated.error)
@@ -109,6 +128,32 @@ export class AuthService {
         'No se pudo actualizar la contraseña. Usa una contraseña diferente e intenta de nuevo.',
       );
     return { message: 'Contraseña actualizada. Ya puedes iniciar sesión.' };
+  }
+
+  async activateAccount(token: string, password: string, challenge: string) {
+    const auth = this.supabase.anon.auth;
+    const invalidLink = 'La invitación no es válida o ha vencido. Solicita otro enlace a administración.';
+    const user = await this.verifyPasswordLink(auth, token, invalidLink);
+    const profile = await this.getProfile(user.id);
+    if (!INVITATION_ROLES.includes(profile.role)) throw new UnauthorizedException(invalidLink);
+    if (!user.email || !await consumePasswordChallenge(this.supabase, 'access-invitation', user.email, challenge)) {
+      throw new UnauthorizedException(invalidLink);
+    }
+
+    const updated = await auth.updateUser({ password });
+    if (updated.error) {
+      throw new BadRequestException('No se pudo guardar la contraseña. Solicita otro enlace a administración y elige una contraseña diferente.');
+    }
+    return { message: 'Contraseña guardada. Ya puedes iniciar sesión.' };
+  }
+
+  private async verifyPasswordLink(auth: SupabaseService['anon']['auth'], token: string, invalidLink: string) {
+    const { data, error } = await auth.verifyOtp({ token_hash: token, type: 'recovery' });
+    if (error && (!error.status || error.status >= 500)) {
+      throw new ServiceUnavailableException('No se pudo verificar el enlace. Intenta nuevamente.');
+    }
+    if (error || !data.user || !data.session) throw new UnauthorizedException(invalidLink);
+    return data.user;
   }
 
   async login(dto: LoginDto) {

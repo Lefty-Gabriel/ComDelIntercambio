@@ -46,6 +46,15 @@ export class UsersController {
     return this.users.create(dto, user);
   }
 
+  @Post(':id/access-invitation')
+  @Roles('admin')
+  resendAccessInvitation(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.users.resendAccessInvitation(id, user);
+  }
+
   @Patch(':id/role')
   @Roles('admin')
   updateRole(

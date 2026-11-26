@@ -7,3 +7,9 @@ export class ResetPasswordDto {
   @IsString() @MinLength(20) @MaxLength(8192) accessToken!: string;
   @IsString() @MinLength(8) @MaxLength(128) password!: string;
 }
+
+export class PasswordLinkDto {
+  @IsString() @MinLength(32) @MaxLength(128) token!: string;
+  @IsString() @MinLength(8) @MaxLength(128) password!: string;
+  @Matches(/^[a-f0-9]{64}$/) challenge!: string;
+}

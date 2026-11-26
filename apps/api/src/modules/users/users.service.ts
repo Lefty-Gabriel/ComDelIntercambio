@@ -1,14 +1,18 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
 import { SupabaseService } from '../../common/supabase/supabase.service.js';
 import type { AuthenticatedUser, Role } from '../auth/auth.types.js';
-import { ROLES } from '../auth/auth.types.js';
+import { INVITATION_ROLES, ROLES } from '../auth/auth.types.js';
 import type { CreateUserDto } from './dto/create-user.dto.js';
 import type { UpdateUserDto } from './dto/update-user.dto.js';
+import { sendAccessInvitation } from './access-invitation.js';
 
 interface ProfileRow {
   id: string;
@@ -96,15 +100,21 @@ export class UsersService {
     return { studentId: data.student_id, mentorId: data.mentor_id };
   }
 
-  async create(dto: CreateUserDto, user: AuthenticatedUser): Promise<AuthenticatedUser> {
+  async create(dto: CreateUserDto, user: AuthenticatedUser) {
     if (user.role !== 'admin') throw new ForbiddenException('Administrator access required');
     if (!ROLES.includes(dto.role)) throw new BadRequestException('Invalid profile role');
+    const fullName = dto.fullName.trim();
+    if (fullName.length < 2) throw new BadRequestException('Escribe un nombre de al menos dos caracteres');
+    const invite = INVITATION_ROLES.includes(dto.role) && dto.password === undefined;
+    if (!invite && !dto.password) throw new BadRequestException('Escribe una contraseña para esta cuenta.');
     const { data, error } = await this.supabase.client.auth.admin.createUser({
       email: dto.email.trim().toLowerCase(),
-      password: dto.password,
+      password: invite ? `Aa1!${randomBytes(32).toString('base64url')}` : dto.password,
       email_confirm: true,
-      user_metadata: { full_name: dto.fullName.trim() },
+      user_metadata: { full_name: fullName },
     });
+    if (error?.code === 'email_exists' || error?.code === 'user_already_exists')
+      throw new ConflictException('Ya existe una cuenta con este correo. Puedes consultar sus opciones de acceso en la lista de usuarios.');
     if (error || !data.user)
       throw new BadRequestException(error?.message ?? 'Could not create user');
     const { data: profile, error: profileError } = await this.supabase.client
@@ -132,7 +142,28 @@ export class UsersService {
         profileError?.message ?? 'Could not create profile',
       );
     }
-    return this.mapProfile(profile as ProfileRow);
+    const account = this.mapProfile(profile as ProfileRow);
+    if (!invite) return account;
+
+    let sent = false;
+    try {
+      sent = await sendAccessInvitation(this.supabase, account);
+    } catch (error) {
+      if (!(error instanceof ServiceUnavailableException)) throw error;
+    }
+    return { ...account, invitationStatus: sent ? 'sent' : 'failed' };
+  }
+
+  async resendAccessInvitation(id: string, user: AuthenticatedUser) {
+    if (user.role !== 'admin') throw new ForbiddenException('Administrator access required');
+    const { data, error } = await this.supabase.client.schema('iam').from('profiles')
+      .select('id, email').eq('id', id).in('role', INVITATION_ROLES).maybeSingle();
+    if (error) throw new ServiceUnavailableException('No se pudo consultar la cuenta. Intenta nuevamente.');
+    if (!data) throw new NotFoundException('No se encontró una cuenta de estudiante o mentor con ese identificador.');
+    if (!await sendAccessInvitation(this.supabase, data)) {
+      throw new ServiceUnavailableException('No se pudo enviar la invitación. Revisa la configuración de Resend e intenta nuevamente.');
+    }
+    return { invitationStatus: 'sent' };
   }
 
   async updateRole(

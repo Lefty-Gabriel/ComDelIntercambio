@@ -122,6 +122,21 @@ describe('HTTP authentication and role assignment', () => {
     expect(response.status).toBe(403);
     expect(createUser).not.toHaveBeenCalled();
   });
+  it.each(['estudiante', 'mentor'])('allows admin %s creation without a password and reports an unavailable mailer', async (role) => {
+    vi.stubEnv('RESEND_API_KEY', '');
+    try {
+      const response = await request(app.getHttpServer()).post('/users').set('Authorization', 'Bearer admin')
+        .send({ email: 'account@example.com', fullName: 'Test Account', role });
+      expect(response.status).toBe(201);
+      expect(response.body).toMatchObject({ role, invitationStatus: 'failed' });
+      expect(createUser).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllEnvs(); }
+  });
+  it('requires an administrator session to resend an account invitation', async () => {
+    const path = '/users/ba4c3790-2476-43ab-88dc-0d3aafac653a/access-invitation';
+    expect((await request(app.getHttpServer()).post(path)).status).toBe(401);
+    expect((await request(app.getHttpServer()).post(path).set('Authorization', 'Bearer mentor')).status).toBe(403);
+  });
   it.each(['admin', 'mentor', 'estudiante', 'soporte'])(
     '%s can read own authenticated profile',
     async (role) => {

@@ -11,6 +11,14 @@ The NestJS AdministrationModule owns administrative curriculum and access writes
 - Schedule Zoom classes and publish manually uploaded recordings through the existing video module.
 - Assign, edit, suspend or time-limit student course access without any purchasing/payment component.
 
+## Invitaciones y recuperación de contraseña
+
+En **Render → servicio de la API → Environment**, configura `RESEND_API_KEY`, `RESEND_FROM_EMAIL` y `FRONTEND_URL`. Usa un remitente de un dominio verificado en Resend y mantén desactivado el seguimiento de clics para estos correos. `FRONTEND_URL` es el origen HTTPS donde está publicada la aplicación React. En Vercel, `VITE_API_URL` apunta a la API HTTPS.
+
+En **Administración → Usuarios**, selecciona **Registrar usuario** y el rol **Estudiante** o **Mentor**. La cuenta se crea de inmediato y Resend envía un enlace de un solo uso para elegir la contraseña. Si el envío falla o vence el enlace, usa el ícono de correo en las acciones de la cuenta. Cada envío genera un enlace nuevo.
+
+**¿Olvidaste tu contraseña?** usa el mismo remitente cuando Resend está configurado. Si se usa el correo de Supabase, autoriza el redirect `/recuperar-contrasena**` en la configuración de Supabase Auth. Ambos flujos usan los desafíos de un solo uso de `20261117000500_security_recovery_challenges.sql`.
+
 ## Access modes
 
 | Mode | Lessons and files | Recordings | Zoom classes |

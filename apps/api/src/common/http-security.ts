@@ -91,7 +91,7 @@ export function configureHttpSecurity(
     });
     if (
       req.method === 'POST' &&
-      /^\/auth\/(login|recover-password|reset-password)\/?$/.test(req.path)
+      /^\/auth\/(login|recover-password|reset-password(?:-link)?|activate-account)\/?$/.test(req.path)
     ) {
       try {
         const { data, error } = await db.rpc('allow_auth_request', {

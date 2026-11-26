@@ -7,6 +7,8 @@ export const ROLES: readonly Role[] = [
   'soporte',
 ];
 
+export const INVITATION_ROLES: readonly Role[] = ['estudiante', 'mentor'];
+
 export interface AuthenticatedUser {
   id: string;
   email: string;
