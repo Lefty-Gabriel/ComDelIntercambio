@@ -1,4 +1,5 @@
 import { Logger, ServiceUnavailableException } from '@nestjs/common';
+import { accountEmail } from '../../common/account-email.js';
 import { frontendOrigin } from '../../common/frontend-origin.js';
 import { resendConfig, sendResendEmail } from '../../common/resend-mail.js';
 import type { SupabaseService } from '../../common/supabase/supabase.service.js';
@@ -31,8 +32,7 @@ export async function sendAccessInvitation(
     link.hash = new URLSearchParams({ token: data.properties.hashed_token, challenge }).toString();
     return sendResendEmail(config, {
       to: account.email,
-      subject: 'Configura tu acceso a Traction',
-      text: `Hola,\n\nYa tienes una cuenta en Traction. Abre este enlace para elegir tu contraseña:\n\n${link.href}\n\nEl enlace vence y solo se puede usar una vez. Si necesitas otro, contacta con el administrador de la plataforma.`,
+      ...accountEmail('invitation', link),
     });
   } catch {
     logger.warn('The invitation service could not complete the request.');

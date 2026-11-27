@@ -115,7 +115,12 @@ describe('HTTP authentication and role assignment', () => {
     const response = await request(app.getHttpServer()).post('/users').set('Authorization','Bearer admin').send({ email: `${role}@example.com`, fullName: 'Registered Person', password: 'password123', role });
     expect(response.status).toBe(201);
     expect(response.body.role).toBe(role);
+    expect(response.body).not.toHaveProperty('password');
+    expect(response.body).not.toHaveProperty('invitationStatus');
     expect(createUser).toHaveBeenCalledOnce();
+    expect(createUser).toHaveBeenCalledWith(expect.objectContaining({
+      email: `${role}@example.com`, password: 'password123', email_confirm: true,
+    }));
   });
   it.each(['mentor','estudiante','soporte'])('%s cannot register privileged accounts', async role => {
     const response = await request(app.getHttpServer()).post('/users').set('Authorization',`Bearer ${role}`).send({email:'new@example.com',fullName:'New Person',password:'password123',role:'admin'});

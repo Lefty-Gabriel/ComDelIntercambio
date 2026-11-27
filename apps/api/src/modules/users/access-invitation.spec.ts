@@ -67,7 +67,9 @@ describe('account invitations', () => {
     expect(url).toBe('https://api.resend.com/emails');
     expect(JSON.parse(request.body as string)).toEqual(expect.objectContaining({
       to: [student.email],
+      subject: 'Activa tu cuenta | Comunidad del Intercambio',
       text: expect.stringMatching(new RegExp(`/activar-cuenta#token=${token}&challenge=[a-f0-9]{64}`)),
+      html: expect.stringMatching(new RegExp(`href="https://traction.example.com/activar-cuenta#token=${token}&amp;challenge=[a-f0-9]{64}"[^>]*>Crear mi contraseña</a>`)),
     }));
   });
 

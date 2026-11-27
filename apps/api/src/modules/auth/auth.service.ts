@@ -6,6 +6,7 @@ import {
   HttpException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { accountEmail } from '../../common/account-email.js';
 import { frontendOrigin } from '../../common/frontend-origin.js';
 import { resendConfig, sendResendEmail } from '../../common/resend-mail.js';
 import { SupabaseService } from '../../common/supabase/supabase.service.js';
@@ -48,31 +49,33 @@ export class AuthService {
       throw new ServiceUnavailableException('La recuperación de contraseña no está configurada. Contacta con administración.');
     }
     const address = email.trim().toLowerCase();
-    const config = resendConfig();
-    if (config) {
-      const { data: allowed, error } = await this.supabase.client.schema('iam')
-        .rpc('allow_auth_request', {
-          p_key: securityKey('recover-email', address),
-          p_limit: 1,
-          p_seconds: 60,
-        });
-      if (error) throw new ServiceUnavailableException('No se pudo preparar la recuperación. Intenta nuevamente.');
-      // Return the same response without waiting for the account lookup or email delivery.
-      if (allowed) void this.sendRecoveryEmail(address, frontend, config).catch(() => {
+    const { data: allowed, error } = await this.supabase.client.schema('iam')
+      .rpc('allow_auth_request', {
+        p_key: securityKey('recover-email', address),
+        p_limit: 1,
+        p_seconds: 60,
+      });
+    if (error) throw new ServiceUnavailableException('No se pudo preparar la recuperación. Intenta nuevamente.');
+
+    // Return the same response without waiting for the account lookup or email delivery.
+    if (allowed) {
+      const config = process.env.PASSWORD_RECOVERY_PROVIDER?.trim() === 'resend' ? resendConfig() : null;
+      const delivery = config
+        ? this.sendRecoveryEmail(address, frontend, config)
+        : this.sendSupabaseRecoveryEmail(address, frontend);
+      void delivery.catch(() => {
         this.logger.warn('The password recovery email could not be prepared.');
       });
-      return recoveryResponse;
     }
+    return recoveryResponse;
+  }
 
+  private async sendSupabaseRecoveryEmail(address: string, frontend: string) {
     const challenge = await createPasswordChallenge(this.supabase, 'recovery', address);
     const { error } = await this.supabase.anon.auth.resetPasswordForEmail(address, {
       redirectTo: `${frontend}/recuperar-contrasena?challenge=${challenge}`,
     });
-    if (error)
-      throw new BadRequestException(
-        'No se pudo enviar el enlace. Espera unos minutos e intenta nuevamente.',
-      );
-    return recoveryResponse;
+    if (error) this.logger.warn(`Supabase could not send a password recovery email (${error.code ?? error.status ?? 'unknown error'}).`);
   }
 
   private async sendRecoveryEmail(email: string, frontend: string, config: NonNullable<ReturnType<typeof resendConfig>>) {
@@ -89,8 +92,7 @@ export class AuthService {
     link.hash = new URLSearchParams({ token: data.properties.hashed_token, challenge }).toString();
     await sendResendEmail(config, {
       to: email,
-      subject: 'Restablece tu contraseña de Traction',
-      text: `Hola,\n\nAbre este enlace para elegir una nueva contraseña de Traction:\n\n${link.href}\n\nEl enlace vence en una hora y solo se puede usar una vez. Si no solicitaste el cambio, puedes ignorar este correo.`,
+      ...accountEmail('recovery', link),
     });
   }
 

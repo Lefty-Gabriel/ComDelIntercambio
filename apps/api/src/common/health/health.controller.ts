@@ -7,7 +7,11 @@ export class HealthController {
 
   @Get()
   check() {
-    return { status: 'ok', timestamp: new Date().toISOString() };
+    return {
+      status: 'ok',
+      timestamp: new Date().toISOString(),
+      revision: process.env.RENDER_GIT_COMMIT,
+    };
   }
 
   @Get('db')

@@ -1,0 +1,50 @@
+{{- /* Keep both credentials in the fragment for older Traction frontends. */ -}}
+{{- $link := .ConfirmationURL -}}
+{{- $redirect := .RedirectTo -}}
+{{- $page := "http://localhost:5174/recuperar-contrasena" -}}
+{{- $publishedPage := "https://comunidad-front.vercel.app/recuperar-contrasena" -}}
+{{- $publishedPrefix := printf "%s?challenge=" $publishedPage -}}
+{{- if and (ge (len $redirect) (len $publishedPrefix)) (eq (slice $redirect 0 (len $publishedPrefix)) $publishedPrefix) -}}
+  {{- $page = $publishedPage -}}
+{{- end -}}
+{{- $prefix := printf "%s?challenge=" $page -}}
+{{- if and (gt (len $redirect) (len $prefix)) (eq (slice $redirect 0 (len $prefix)) $prefix) -}}
+  {{- $link = printf "%s#token=%s&challenge=%s" $page .TokenHash (slice $redirect (len $prefix)) -}}
+{{- end -}}
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Restablece tu contraseña</title>
+  </head>
+  <body style="margin:0;background-color:#f3f6fa;font-family:Arial,sans-serif;color:#111b32;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#f3f6fa">
+      <tr>
+        <td align="center" style="padding:32px 16px;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#fff;border:1px solid #dde6f0;border-radius:20px;">
+            <tr>
+              <td align="center" bgcolor="#08152f" style="padding:30px 20px;border-radius:19px 19px 0 0;">
+                <p style="margin:0;color:#fff;font-size:24px;font-weight:bold;line-height:1.3;">Comunidad del Intercambio</p>
+              </td>
+            </tr>
+            <tr>
+              <td align="center" style="padding:36px 25px 32px;">
+                <h1 style="margin:0;color:#111b32;font-size:28px;line-height:1.2;">Recupera tu contraseña</h1>
+                <p style="margin:18px 0 24px;color:#465774;font-size:16px;line-height:1.65;">Recibimos una solicitud para restablecer la contraseña de tu cuenta. Abre el enlace para elegir una nueva.</p>
+                <table role="presentation" cellspacing="0" cellpadding="0">
+                  <tr>
+                    <td align="center" bgcolor="#006d9c" style="border-radius:10px;">
+                      <a href="{{ $link }}" style="display:inline-block;padding:15px 24px;border-radius:10px;background-color:#006d9c;color:#fff;font-size:16px;font-weight:bold;line-height:1.3;text-decoration:none;">Restablecer mi contraseña</a>
+                    </td>
+                  </tr>
+                </table>
+                <p style="margin:20px 0 0;color:#465774;font-size:14px;line-height:1.5;">El enlace es de un solo uso. Si no solicitaste el cambio, puedes ignorar este correo.</p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

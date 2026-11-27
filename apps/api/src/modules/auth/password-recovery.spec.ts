@@ -7,6 +7,7 @@ const recoveryToken = (method = 'recovery') =>
   '.signature';
 describe('password recovery', () => {
   beforeEach(() => {
+    vi.stubEnv('PASSWORD_RECOVERY_PROVIDER', '');
     vi.stubEnv('RESEND_API_KEY', '');
     vi.stubEnv('RESEND_FROM_EMAIL', '');
   });
@@ -47,16 +48,22 @@ describe('password recovery', () => {
       } as any),
     };
   }
-  it('uses a fixed frontend redirect and does not disclose account existence', async () => {
-    const { service, resetPasswordForEmail } = setup();
+  it('uses Supabase SMTP by default when Resend is configured for invitations', async () => {
+    vi.stubEnv('RESEND_API_KEY', 'test-key');
+    vi.stubEnv('RESEND_FROM_EMAIL', 'Traction <access@example.com>');
+    const { service, resetPasswordForEmail, generateLink, rpc } = setup();
     expect(await service.recoverPassword(' User@Example.com ')).toEqual({
       message: expect.stringContaining('Si el correo está registrado'),
     });
-    expect(resetPasswordForEmail).toHaveBeenCalledWith('user@example.com', {
+    await vi.waitFor(() => expect(resetPasswordForEmail).toHaveBeenCalledWith('user@example.com', {
       redirectTo: expect.stringMatching(
         /\/recuperar-contrasena\?challenge=[a-f0-9]{64}$/,
       ),
-    });
+    }));
+    expect(generateLink).not.toHaveBeenCalled();
+    rpc.mockResolvedValueOnce({ data: false, error: null });
+    await service.recoverPassword('user@example.com');
+    expect(resetPasswordForEmail).toHaveBeenCalledOnce();
   });
   it('sends recovery links to the configured public frontend', async () => {
     vi.stubEnv('NODE_ENV', 'production');
@@ -64,9 +71,9 @@ describe('password recovery', () => {
     try {
       const { service, resetPasswordForEmail } = setup();
       await service.recoverPassword('user@example.com');
-      expect(resetPasswordForEmail).toHaveBeenCalledWith('user@example.com', {
+      await vi.waitFor(() => expect(resetPasswordForEmail).toHaveBeenCalledWith('user@example.com', {
         redirectTo: expect.stringMatching(/^https:\/\/comunidad-front\.vercel\.app\/recuperar-contrasena\?challenge=[a-f0-9]{64}$/),
-      });
+      }));
     } finally { vi.unstubAllEnvs(); }
   });
   it('does not send localhost links in production', async () => {
@@ -117,11 +124,16 @@ describe('password recovery', () => {
     expect(updateUserById).not.toHaveBeenCalled();
   });
 
-  it('mails a Resend recovery link and verifies its token and account-bound challenge', async () => {
+  it.each([
+    ['production', 'https://comunidad-front.vercel.app'],
+    ['development', 'http://localhost:5174'],
+  ])('mails a %s recovery link and verifies its token and account-bound challenge', async (environment, frontend) => {
     const { service, rpc, generateLink, resetPasswordForEmail, updateUserById, verifyOtp, token, insert } = setup();
+    vi.stubEnv('PASSWORD_RECOVERY_PROVIDER', 'resend');
     vi.stubEnv('RESEND_API_KEY', 'test-key');
     vi.stubEnv('RESEND_FROM_EMAIL', 'Traction <access@example.com>');
-    vi.stubEnv('FRONTEND_URL', 'https://comunidad-front.vercel.app');
+    vi.stubEnv('NODE_ENV', environment);
+    vi.stubEnv('FRONTEND_URL', frontend);
     const send = vi.fn(async (_url: string, _request: RequestInit) => new Response('{"id":"sent"}'));
     vi.stubGlobal('fetch', send);
 
@@ -131,9 +143,12 @@ describe('password recovery', () => {
     expect(generateLink).toHaveBeenCalledWith({ type: 'recovery', email: 'user@example.com' });
     expect(resetPasswordForEmail).not.toHaveBeenCalled();
     const email = JSON.parse(String(send.mock.calls[0][1].body));
-    const link = email.text.match(/https:\/\/comunidad-front\.vercel\.app\/recuperar-contrasena#[^\s]+/)?.[0];
+    expect(email.subject).toBe('Restablece tu contraseña | Comunidad del Intercambio');
+    const link = String(email.text).split('\n').find((line) => line.startsWith(`${frontend}/recuperar-contrasena#`));
     expect(link).toBeDefined();
-    const params = new URLSearchParams(new URL(link).hash.slice(1));
+    expect(email.html).toContain(`href="${link!.replaceAll('&', '&amp;')}"`);
+    expect(email.html).toContain('>Restablecer mi contraseña</a>');
+    const params = new URLSearchParams(new URL(link!).hash.slice(1));
     const challenge = params.get('challenge')!;
     expect(challenge).toMatch(/^[a-f0-9]{64}$/);
     expect(params.get('token')).toBe(token);
@@ -152,6 +167,7 @@ describe('password recovery', () => {
 
   it('keeps the public response the same for an unknown address or repeated request', async () => {
     const { service, generateLink, insert, rpc } = setup();
+    vi.stubEnv('PASSWORD_RECOVERY_PROVIDER', 'resend');
     vi.stubEnv('RESEND_API_KEY', 'test-key');
     vi.stubEnv('RESEND_FROM_EMAIL', 'Traction <access@example.com>');
     const send = vi.fn();

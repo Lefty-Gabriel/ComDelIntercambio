@@ -113,6 +113,31 @@ npm run dev
 - API: http://localhost:3000
 - Web: http://localhost:5173
 
+## Correos de acceso
+
+Traction envía las invitaciones de estudiantes y mentores por Resend y, por defecto, los correos de recuperación por Supabase Auth. Configura estas variables en el `.env` de la raíz para desarrollo y en **Environment** del servicio de la API en Render para producción.
+
+| Variable | Valor |
+| --- | --- |
+| `PASSWORD_RECOVERY_PROVIDER` | Opcional. `supabase` es el valor predeterminado. `resend` selecciona Resend para la recuperación cuando está configurado. |
+| `RESEND_API_KEY` | Clave de Resend con permiso de envío para el dominio. Guárdala como secreto del backend. |
+| `RESEND_FROM_EMAIL` | Remitente de las invitaciones, con el dominio exacto verificado en Resend. |
+| `FRONTEND_URL` | `http://localhost:5174` para el portal local o `https://comunidad-front.vercel.app` en producción. La API usa esta URL para construir los enlaces de acceso. |
+
+### Recuperación de contraseña con Gmail
+
+1. Activa la verificación en dos pasos en el Gmail remitente y genera una contraseña de aplicación. [Contraseñas de aplicación de Google](https://support.google.com/accounts/answer/185833)
+2. En **Authentication → SMTP Settings** de Supabase, habilita **Custom SMTP**. Usa `smtp.gmail.com` y puerto `587`, tu Gmail completo como **Username** y **Sender email address**, `Comunidad del Intercambio` como **Sender name** y la contraseña de aplicación en **Password**. Guarda la contraseña directamente en ese panel. [SMTP personalizado en Supabase](https://supabase.com/docs/guides/auth/auth-smtp) · [Servidor SMTP de Gmail](https://support.google.com/mail/answer/7104828)
+3. En **Authentication → URL Configuration**, usa el origen público del portal como **Site URL** y añade `https://comunidad-front.vercel.app/recuperar-contrasena**` a **Redirect URLs**. Añade `http://localhost:5174/recuperar-contrasena**` si ese proyecto también se usa para desarrollo local. [URLs de redirección en Supabase](https://supabase.com/docs/guides/auth/redirect-urls)
+4. Despliega el frontend actualizado. En **Authentication → Email Templates → Reset password**, usa el asunto `Restablece tu contraseña | Comunidad del Intercambio` y el HTML de [recovery.html](supabase/templates/recovery.html). El botón del correo abre el formulario del portal. Supabase verifica el token al guardar la nueva contraseña. [Plantillas de Supabase](https://supabase.com/docs/guides/auth/auth-email-templates)
+5. Confirma que se aplicaron `20261117000400_security_login.sql` y `20261117000500_security_recovery_challenges.sql`. Reinicia la API local tras cambiar `.env`. En Render, despliega la API con `FRONTEND_URL` apuntando al portal de producción y deja `PASSWORD_RECOVERY_PROVIDER` vacío o en `supabase` para usar Gmail. Prueba **¿Olvidaste tu contraseña?** con una cuenta registrada que controles, abre el enlace desde Gmail y comprueba que puedes iniciar sesión con la contraseña nueva. [Variables de entorno en Render](https://render.com/docs/configure-environment-variables)
+
+Supabase local lee la plantilla de `supabase/config.toml` y muestra los correos en su bandeja de pruebas en `http://localhost:54324`.
+
+### Invitaciones con Resend
+
+Añade el dominio remitente en Resend, publica los registros indicados en **Domains** y espera el estado **Verified**. Mantén desactivado el seguimiento de clics para que el enlace a `/activar-cuenta` apunte directamente al portal. [Verificar un dominio en Resend](https://resend.com/docs/add-a-domain) · [Seguimiento de enlaces](https://resend.com/docs/dashboard/domains/tracking)
+
 ## Scripts (raiz)
 
 | Script            | Que hace                                   |

@@ -15,7 +15,7 @@ export function resendConfig(): ResendConfig | null {
 
 export async function sendResendEmail(
   config: ResendConfig,
-  email: { to: string; subject: string; text: string },
+  email: { to: string; subject: string; text: string; html?: string },
 ) {
   try {
     const response = await fetch('https://api.resend.com/emails', {
