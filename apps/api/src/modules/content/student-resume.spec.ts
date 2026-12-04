@@ -2,7 +2,7 @@ import { StudentDashboardService } from './student-dashboard.service.js';
 import { CreateLiveSessionDto } from '../video/dto/create-live-session.dto.js';
 import { validate } from 'class-validator';
 const user: any = { id: 'student', role: 'estudiante' };
-function setup(enrolled = true) {
+function setup(enrolled = true, allowedModuleIds: string[] | null = null) {
   const upsert = vi.fn(async () => ({ error: null }));
   const query: any = {
     select: () => query,
@@ -15,7 +15,7 @@ function setup(enrolled = true) {
   };
   const service = new StudentDashboardService(
     { client: { schema: () => ({ from: () => query }) } } as any,
-    { isEnrolled: async () => enrolled } as any,
+    { contentEnrollment: async () => enrolled ? { allowed_module_ids: allowedModuleIds } : null } as any,
   );
   return { service, upsert };
 }
@@ -34,12 +34,14 @@ describe('student resume', () => {
       setup().service.getResume({ ...user, role: 'soporte' }, 'course'),
     ).rejects.toThrow();
   });
+  it('hides a saved lesson from a module that was removed from the enrollment', async () => {
+    const { service } = setup(true, ['module-2']);
+    vi.spyOn(service as any, 'getPublishedLesson').mockResolvedValue({ courseId: 'course', moduleId: 'module-1' });
+    expect(await service.getResume(user, 'course')).toBeNull();
+  });
   it('does not save a lesson belonging to a different course', async () => {
     const { service, upsert } = setup();
     vi.spyOn(service as any, 'assertStudentLessonAccess').mockResolvedValue(
-      'other',
-    );
-    vi.spyOn(service as any, 'getPublishedLessonCourseId').mockResolvedValue(
       'other',
     );
     await expect(
@@ -50,9 +52,6 @@ describe('student resume', () => {
   it('saves position only for the authenticated student', async () => {
     const { service, upsert } = setup();
     vi.spyOn(service as any, 'assertStudentLessonAccess').mockResolvedValue(
-      'course',
-    );
-    vi.spyOn(service as any, 'getPublishedLessonCourseId').mockResolvedValue(
       'course',
     );
     await service.saveResume(user, 'course', 'lesson', 40);

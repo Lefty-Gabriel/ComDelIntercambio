@@ -6,8 +6,9 @@ function setup() {
   const questions = chain([{ id: 'question', lesson_id: 'lesson', student_id: 'student', question: 'How?', mentor_reply: 'Answer', created_at: '2026-11-13' }]);
   const profiles = chain([{ id: 'student', full_name: 'Ana', avatar_url: 'https://example.com/photo.jpg' }]);
   const from = vi.fn(table => table === 'lessons' ? lessons : table === 'lesson_questions' ? questions : profiles);
-  const service = new VideosService({ client: { schema: () => ({ from }) } } as any, {} as any, {} as any);
-  const access = vi.spyOn(service, 'getById').mockResolvedValue({ id: 'video' } as any);
+  const courses = { contentEnrollment: async () => ({ allowed_module_ids: ['module'] }) };
+  const service = new VideosService({ client: { schema: () => ({ from }) } } as any, courses as any, {} as any);
+  const access = vi.spyOn(service, 'getById').mockResolvedValue({ id: 'video', courseId: 'course' } as any);
   return { service, access, from, lessons, questions };
 }
 describe('recording questions panel', () => {
@@ -20,6 +21,7 @@ describe('recording questions panel', () => {
     const { service, lessons, questions } = setup(); const result = await service.discussion(actor('estudiante'), 'video');
     expect(lessons.eq).toHaveBeenCalledWith('video_id', 'video');
     expect(lessons.eq).toHaveBeenCalledWith('is_published', true);
+    expect(lessons.in).toHaveBeenCalledWith('module_id', ['module']);
     expect(questions.eq).toHaveBeenCalledWith('student_id', 'actor');
     expect(result.canReply).toBe(false); expect(result.canAsk).toBe(true);
   });

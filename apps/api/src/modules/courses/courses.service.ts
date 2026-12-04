@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import { SupabaseService } from '../../common/supabase/supabase.service.js';
 import type { AuthenticatedUser } from '../auth/auth.types.js';
+import { isMissingModuleColumn } from './module-access-schema.js';
+import { assertCourseManagement, isBusinessCategory } from './course-management.js';
 
 export interface Course {
   id: string;
@@ -14,6 +16,7 @@ export interface Course {
   description: string;
   contentType?: string;
   category?: string;
+  enrollmentManagedByAdmin?: boolean;
   level?: string;
   createdBy: string | null;
   docenteId: string | null;
@@ -174,15 +177,8 @@ export class CoursesService {
   }
 
   async assertCanManageCourse(courseId: string, user: AuthenticatedUser) {
-    if (user.role === 'admin') return;
-    if (
-      user.role === 'mentor' &&
-      (await this.getCourseDocenteId(courseId)) === user.id
-    )
-      return;
-    throw new ForbiddenException(
-      'Solo puedes matricular en los cursos que impartes',
-    );
+    const course = user.role === 'mentor' ? await this.getCourseAssignment(courseId) : null;
+    assertCourseManagement(user, course);
   }
 
   async enrollmentCandidates(courseId: string, user: AuthenticatedUser, page = 0) {
@@ -213,11 +209,15 @@ export class CoursesService {
       throw new NotFoundException(
         'No existe un estudiante registrado con ese correo',
       );
-    return this.enroll(courseId, data.id, user);
+    return this.saveEnrollment(courseId, data.id, user);
   }
 
   async enroll(courseId: string, studentId: string, user: AuthenticatedUser) {
     await this.assertCanManageCourse(courseId, user);
+    return this.saveEnrollment(courseId, studentId, user);
+  }
+
+  private async saveEnrollment(courseId: string, studentId: string, user: AuthenticatedUser) {
     const { data: profile, error: profileError } = await this.supabase.client
       .schema('iam')
       .from('profiles')
@@ -296,15 +296,19 @@ export class CoursesService {
   }
 
   async getCourseDocenteId(courseId: string): Promise<string | null> {
+    return (await this.getCourseAssignment(courseId))?.docente_id ?? null;
+  }
+
+  private async getCourseAssignment(courseId: string) {
     const { data, error } = await this.supabase.client
       .schema('courses')
       .from('courses')
-      .select('docente_id')
+      .select('docente_id,category')
       .eq('id', courseId)
       .maybeSingle();
 
     if (error) throw new BadRequestException(error.message);
-    return (data as { docente_id: string | null } | null)?.docente_id ?? null;
+    return data;
   }
 
   async assignDocente(
@@ -361,6 +365,34 @@ export class CoursesService {
     return data !== null;
   }
 
+  async contentEnrollment(courseId: string, studentId: string) {
+    const { data, error } = await this.supabase.client
+      .schema('courses')
+      .from('active_enrollments')
+      .select('allowed_module_ids')
+      .eq('course_id', courseId)
+      .eq('student_id', studentId)
+      .eq('can_view_content', true)
+      .maybeSingle();
+    if (isMissingModuleColumn(error) && await this.isLegacyModuleSchema()) {
+      return await this.isEnrolled(courseId, studentId, 'can_view_content')
+        ? { allowed_module_ids: null }
+        : null;
+    }
+    if (error) throw new BadRequestException(error.message);
+    return data as { allowed_module_ids: string[] | null } | null;
+  }
+
+  async isLegacyModuleSchema(): Promise<boolean> {
+    // Only use course-wide rules if PostgreSQL confirms module permissions cannot exist.
+    const { error } = await this.supabase.client
+      .schema('courses')
+      .from('enrollments')
+      .select('allowed_module_ids')
+      .limit(0);
+    return isMissingModuleColumn(error);
+  }
+
   async courseIdsForDocente(docenteId: string): Promise<string[]> {
     const { data, error } = await this.supabase.client
       .schema('courses')
@@ -394,6 +426,7 @@ export class CoursesService {
       description: row.description,
       contentType: row.content_type || 'course',
       category: row.category || '',
+      ...(isBusinessCategory(row.category) && { enrollmentManagedByAdmin: true }),
       level: row.level || '',
       createdBy: row.created_by,
       docenteId: row.docente_id,

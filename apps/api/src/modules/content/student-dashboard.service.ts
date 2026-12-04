@@ -7,6 +7,7 @@ import {
 import { SupabaseService } from '../../common/supabase/supabase.service.js';
 import type { AuthenticatedUser } from '../auth/auth.types.js';
 import { CoursesService } from '../courses/courses.service.js';
+import { isMissingModuleColumn } from '../courses/module-access-schema.js';
 
 const COURSE_RESOURCES_BUCKET = 'course-resources';
 const RESOURCE_URL_TTL_SECONDS = 600;
@@ -28,6 +29,7 @@ interface EnrollmentRow {
   expires_at?: string | null;
   can_view_content?: boolean;
   can_join_live?: boolean;
+  allowed_module_ids?: string[] | null;
   course: CourseRow | CourseRow[] | null;
 }
 
@@ -134,14 +136,15 @@ export class StudentDashboardService {
   async getDashboard(user: AuthenticatedUser) {
     this.assertStudent(user);
 
-    const { data, error } = await this.supabase.client
-      .schema('courses')
-      .from('active_enrollments')
-      .select(
-        'access_type, expires_at, can_view_content, can_join_live, course:courses(id, title, description, content_type, category, level, docente_id, created_at, thumbnail_url)',
-      )
-      .eq('student_id', user.id)
-      .eq('status', 'active');
+    const enrollmentColumns = 'access_type, expires_at, can_view_content, can_join_live, course:courses(id, title, description, content_type, category, level, docente_id, created_at, thumbnail_url)';
+    const selectEnrollments = (columns: string) => this.supabase.client
+      .schema('courses').from('active_enrollments').select(columns)
+      .eq('student_id', user.id).eq('status', 'active');
+    let result = await selectEnrollments('allowed_module_ids, ' + enrollmentColumns);
+    if (isMissingModuleColumn(result.error) && await this.courses.isLegacyModuleSchema()) {
+      result = await selectEnrollments(enrollmentColumns);
+    }
+    const { data, error } = result;
 
     if (error) throw new BadRequestException(error.message);
 
@@ -164,7 +167,7 @@ export class StudentDashboardService {
       (id) => accessByCourse.get(id)?.can_join_live !== false,
     );
 
-    const [moduleRows, upcomingClasses, announcements, assignedMentors] =
+    const [candidateModules, upcomingClasses, announcements, assignedMentors] =
       await Promise.all([
         this.loadModules(contentCourseIds),
         this.loadUpcomingClasses(liveCourseIds, courseRows),
@@ -172,6 +175,10 @@ export class StudentDashboardService {
         this.loadAssignedMentor(user.id),
       ]);
 
+    const moduleRows = candidateModules.filter((module) => {
+      const allowed = accessByCourse.get(module.course_id)?.allowed_module_ids;
+      return allowed == null || allowed.includes(module.id);
+    });
     const lessonRows = await this.loadLessons(moduleRows);
     const [progressRows, resourceRows, noteRows, questionRows] =
       await Promise.all([
@@ -372,8 +379,8 @@ export class StudentDashboardService {
 
   async getResume(user: AuthenticatedUser, courseId: string) {
     this.assertStudent(user);
-    if (!(await this.courses.isEnrolled(courseId, user.id, 'can_view_content')))
-      throw new ForbiddenException('No tienes matricula en este curso');
+    const enrollment = await this.courses.contentEnrollment(courseId, user.id);
+    if (!enrollment) throw new ForbiddenException('No tienes matrícula en este curso');
     const { data, error } = await this.supabase.client
       .schema('courses')
       .from('student_resume')
@@ -382,9 +389,13 @@ export class StudentDashboardService {
       .eq('course_id', courseId)
       .maybeSingle();
     if (error) throw new BadRequestException(error.message);
-    return data
-      ? { lessonId: data.lesson_id, positionSeconds: data.position_seconds }
-      : null;
+    if (!data) return null;
+    if (enrollment.allowed_module_ids !== null) {
+      const lesson = await this.getPublishedLesson(data.lesson_id);
+      if (!lesson || lesson.courseId !== courseId ||
+        !enrollment.allowed_module_ids.includes(lesson.moduleId)) return null;
+    }
+    return { lessonId: data.lesson_id, positionSeconds: data.position_seconds };
   }
   async saveResume(
     user: AuthenticatedUser,
@@ -393,8 +404,7 @@ export class StudentDashboardService {
     positionSeconds: number,
   ) {
     this.assertStudent(user);
-    await this.assertStudentLessonAccess(user, lessonId);
-    if ((await this.getPublishedLessonCourseId(lessonId)) !== courseId)
+    if ((await this.assertStudentLessonAccess(user, lessonId)) !== courseId)
       throw new ForbiddenException('La leccion no pertenece al curso');
     const { error } = await this.supabase.client
       .schema('courses')
@@ -542,15 +552,7 @@ export class StudentDashboardService {
       ResourceRow,
       'id' | 'lesson_id' | 'title' | 'kind' | 'storage_path' | 'external_url'
     >;
-    const courseId = await this.getPublishedLessonCourseId(resource.lesson_id);
-    const enrolled = await this.courses.isEnrolled(
-      courseId,
-      user.id,
-      'can_view_content',
-    );
-    if (!enrolled) {
-      throw new ForbiddenException('You are not enrolled in this course');
-    }
+    await this.assertStudentLessonAccess(user, resource.lesson_id);
 
     if (resource.external_url) {
       let externalUrl: URL;
@@ -602,16 +604,14 @@ export class StudentDashboardService {
     user: AuthenticatedUser,
     lessonId: string,
   ): Promise<string> {
-    const courseId = await this.getPublishedLessonCourseId(lessonId);
-    const enrolled = await this.courses.isEnrolled(
-      courseId,
-      user.id,
-      'can_view_content',
-    );
-    if (!enrolled) {
-      throw new ForbiddenException('You are not enrolled in this course');
+    const lesson = await this.getPublishedLesson(lessonId);
+    if (!lesson) throw new NotFoundException('Lesson not found');
+    const enrollment = await this.courses.contentEnrollment(lesson.courseId, user.id);
+    if (!enrollment || (enrollment.allowed_module_ids !== null &&
+      !enrollment.allowed_module_ids.includes(lesson.moduleId))) {
+      throw new ForbiddenException('No tienes acceso a este módulo');
     }
-    return courseId;
+    return lesson.courseId;
   }
 
   private async loadModules(courseIds: string[]): Promise<ModuleRow[]> {
@@ -658,7 +658,7 @@ export class StudentDashboardService {
     return (data ?? []) as ResourceRow[];
   }
 
-  private async getPublishedLessonCourseId(lessonId: string): Promise<string> {
+  private async getPublishedLesson(lessonId: string) {
     const { data: lesson, error: lessonError } = await this.supabase.client
       .schema('courses')
       .from('lessons')
@@ -668,7 +668,7 @@ export class StudentDashboardService {
       .maybeSingle();
 
     if (lessonError) throw new BadRequestException(lessonError.message);
-    if (!lesson) throw new NotFoundException('Lesson not found');
+    if (!lesson) return null;
 
     const { data: courseModule, error: moduleError } =
       await this.supabase.client
@@ -679,8 +679,8 @@ export class StudentDashboardService {
         .maybeSingle();
 
     if (moduleError) throw new BadRequestException(moduleError.message);
-    if (!courseModule) throw new NotFoundException('Course module not found');
-    return (courseModule as { course_id: string }).course_id;
+    if (!courseModule) return null;
+    return { courseId: courseModule.course_id as string, moduleId: lesson.module_id as string };
   }
 
   private async loadProgress(

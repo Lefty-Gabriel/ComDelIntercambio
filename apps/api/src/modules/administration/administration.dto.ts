@@ -1,5 +1,7 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayUnique,
+  IsArray,
   IsBoolean,
   IsDateString,
   IsIn,
@@ -53,6 +55,8 @@ export class AccessInputDto {
   @IsIn(['full', 'content', 'live']) accessType!: 'full' | 'content' | 'live';
   @IsIn(['active', 'suspended']) status!: string;
   @IsOptional() @IsDateString() expiresAt?: string | null;
+  @IsOptional() @IsArray() @ArrayUnique() @IsUUID('all', { each: true })
+  moduleIds?: string[] | null;
 }
 export class GrantAccessDto extends AccessInputDto {
   @IsUUID() courseId!: string;

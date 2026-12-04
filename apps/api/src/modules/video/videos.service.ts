@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { SupabaseService } from '../../common/supabase/supabase.service.js';
 import type { AuthenticatedUser } from '../auth/auth.types.js';
 import { CoursesService } from '../courses/courses.service.js';
+import { isMissingStudentRecordings } from '../courses/module-access-schema.js';
 
 export const VIDEO_BUCKET = 'course-videos';
 const PLAYBACK_URL_TTL_SECONDS = 3600;
@@ -94,7 +95,7 @@ export class VideosService {
       durationSeconds?: number;
     },
   ) {
-    await this.assertCanManageCourse(user, input.courseId);
+    await this.courses.assertCanManageCourse(input.courseId, user);
     if (input.liveSessionId) {
       const { data, error } = await this.supabase.client
         .schema('video')
@@ -184,7 +185,7 @@ export class VideosService {
     input: { sizeBytes?: number; durationSeconds?: number; mimeType?: string },
   ): Promise<Video> {
     const row = await this.getRowOrFail(id);
-    await this.assertCanManageVideo(user, row);
+    await this.courses.assertCanManageCourse(row.course_id, user);
     if (row.source_type === 'vimeo' || legacyVimeoUrl(row.storage_path)) throw new BadRequestException('Este enlace ya esta publicado');
     if (!row.storage_path) throw new BadRequestException('Video sin archivo');
     const { data: object, error: objectError } = await this.supabase.client.storage.from(VIDEO_BUCKET).info(row.storage_path);
@@ -217,6 +218,18 @@ export class VideosService {
   async list(user: AuthenticatedUser): Promise<Video[]> {
     if (!['admin', 'mentor', 'estudiante'].includes(user.role))
       throw new ForbiddenException('Academic access required');
+
+    if (user.role === 'estudiante') {
+      const { data, error } = await this.supabase.client
+        .schema('courses')
+        .rpc('student_recordings', { p_student_id: user.id })
+        .order('created_at', { ascending: false });
+      if (!error) return (data as VideoRow[]).map((row) => this.mapVideo(row));
+      if (!(isMissingStudentRecordings(error) && await this.courses.isLegacyModuleSchema())) {
+        throw new BadRequestException(error.message);
+      }
+    }
+
     const query = this.supabase.client
       .schema('video')
       .from('videos')
@@ -230,23 +243,13 @@ export class VideosService {
       return (data as VideoRow[]).map((row) => this.mapVideo(row));
     }
 
-    let courseIds: string[];
-    if (user.role === 'mentor') {
-      courseIds = await this.courses.courseIdsForDocente(user.id);
-      if (!courseIds.length) return [];
-      const { data, error } = await query
-        .in('course_id', courseIds)
-        .order('created_at', { ascending: false });
-      if (error) throw new BadRequestException(error.message);
-      return (data as VideoRow[]).map((row) => this.mapVideo(row));
-    }
-
-    courseIds = await this.courses.courseIdsForStudent(user.id, 'can_view_recordings');
+    const courseIds = user.role === 'mentor'
+      ? await this.courses.courseIdsForDocente(user.id)
+      : await this.courses.courseIdsForStudent(user.id, 'can_view_recordings');
     if (!courseIds.length) return [];
-    const { data, error } = await query
-      .in('course_id', courseIds)
-      .eq('status', 'ready')
-      .order('created_at', { ascending: false });
+    const permitted = query.in('course_id', courseIds);
+    if (user.role === 'estudiante') permitted.eq('status', 'ready');
+    const { data, error } = await permitted.order('created_at', { ascending: false });
     if (error) throw new BadRequestException(error.message);
     return (data as VideoRow[]).map((row) => this.mapVideo(row));
   }
@@ -258,9 +261,17 @@ export class VideosService {
   }
 
   async discussion(user: AuthenticatedUser, id: string) {
-    await this.getById(user, id);
+    const video = await this.getById(user, id);
     let lessonQuery = this.supabase.client.schema('courses').from('lessons').select('id,title').eq('video_id', id);
-    if (user.role === 'estudiante') lessonQuery = lessonQuery.eq('is_published', true);
+    if (user.role === 'estudiante') {
+      const enrollment = await this.courses.contentEnrollment(video.courseId, user.id);
+      if (!enrollment) throw new ForbiddenException('No tienes acceso a esta grabación');
+      if (enrollment.allowed_module_ids?.length === 0) {
+        return { lessons: [], questions: [], canReply: false, canAsk: false };
+      }
+      lessonQuery = lessonQuery.eq('is_published', true);
+      if (enrollment.allowed_module_ids) lessonQuery = lessonQuery.in('module_id', enrollment.allowed_module_ids);
+    }
     const { data: lessons, error: lessonError } = await lessonQuery;
     if (lessonError) throw new BadRequestException(lessonError.message);
     if (!lessons?.length) return { lessons: [], questions: [], canReply: user.role === 'mentor', canAsk: false };
@@ -305,7 +316,7 @@ export class VideosService {
     id: string,
   ): Promise<{ deleted: true }> {
     const row = await this.getRowOrFail(id);
-    await this.assertCanManageVideo(user, row);
+    await this.courses.assertCanManageCourse(row.course_id, user);
     await this.deleteRow(id, row.storage_path);
     return { deleted: true };
   }
@@ -327,25 +338,6 @@ export class VideosService {
     return rows.length;
   }
 
-  private async assertCanManageCourse(
-    user: AuthenticatedUser,
-    courseId: string,
-  ): Promise<void> {
-    if (user.role === 'admin') return;
-    if (user.role === 'mentor') {
-      const docenteId = await this.courses.getCourseDocenteId(courseId);
-      if (docenteId === user.id) return;
-    }
-    throw new ForbiddenException('You cannot manage videos for this course');
-  }
-
-  private async assertCanManageVideo(
-    user: AuthenticatedUser,
-    row: VideoRow,
-  ): Promise<void> {
-    await this.assertCanManageCourse(user, row.course_id);
-  }
-
   private async assertCanViewVideo(
     user: AuthenticatedUser,
     row: VideoRow,
@@ -358,10 +350,16 @@ export class VideosService {
     }
     if (user.role !== 'estudiante')
       throw new ForbiddenException('Academic access required');
-    const enrolled = await this.courses.isEnrolled(row.course_id, user.id, 'can_view_recordings');
-    if (!enrolled) {
-      throw new ForbiddenException('You are not enrolled in this course');
+    const { data, error } = await this.supabase.client
+      .schema('courses')
+      .rpc('student_recordings', { p_student_id: user.id, p_recording_id: row.id })
+      .maybeSingle();
+    if (isMissingStudentRecordings(error) && await this.courses.isLegacyModuleSchema()) {
+      if (await this.courses.isEnrolled(row.course_id, user.id, 'can_view_recordings')) return;
+      throw new ForbiddenException('No tienes acceso a esta grabación');
     }
+    if (error) throw new BadRequestException(error.message);
+    if (!data) throw new ForbiddenException('No tienes acceso a esta grabación');
   }
 
   private computeExpiry(): string {

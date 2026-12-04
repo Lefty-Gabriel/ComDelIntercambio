@@ -1,14 +1,14 @@
 import { AdministrationService } from './administration.service.js';
 import { ForbiddenException } from '@nestjs/common';
 
-function setup(owner = 'mentor') {
+function setup(owner = 'mentor', category = '') {
   const query: any = { insert: vi.fn(() => query), update: vi.fn(() => query),
     eq: () => query, select: () => query, maybeSingle: async () => ({ data: { lesson_id: 'lesson' }, error: null }),
     single: async () => ({ data: { id: 'saved' }, error: null }) };
   const upload = vi.fn(async () => ({ error: null }));
   const service = new AdministrationService({ client: { schema: () => ({ from: () => query }),
     storage: { from: () => ({ upload }) } } } as any);
-  vi.spyOn(service as any, 'course').mockResolvedValue({ id: 'course', docente_id: owner });
+  vi.spyOn(service as any, 'course').mockResolvedValue({ id: 'course', docente_id: owner, category });
   vi.spyOn(service as any, 'module').mockResolvedValue({ id: 'module', course_id: 'course' });
   vi.spyOn(service as any, 'lesson').mockResolvedValue({ id: 'lesson', module_id: 'module' });
   return { service, query, upload };
@@ -44,5 +44,21 @@ describe('mentor curriculum permissions', () => {
     await expect(service.updateCourse(mentor, 'course', {} as any)).rejects.toBeInstanceOf(ForbiddenException);
     await expect(service.grantAccess(mentor, {} as any)).rejects.toBeInstanceOf(ForbiddenException);
     await expect(service.listAccess(mentor, {})).rejects.toBeInstanceOf(ForbiddenException);
+  });
+  it('reserves business curriculum and materials for administrators even when a mentor is assigned', async () => {
+    const { service, query, upload } = setup('mentor', 'Habilidades empresariales');
+    const module = { title: 'Tema', position: 0 };
+    for (const operation of [
+      () => service.curriculum(mentor, 'course'),
+      () => service.saveModule(mentor, 'course', module),
+      () => service.saveLesson(mentor, 'module', {} as any),
+      () => service.addResourceLink(mentor, 'lesson', {} as any),
+      () => service.uploadResource(mentor, 'lesson', {} as any),
+      () => service.resourceState(mentor, 'resource', true),
+    ]) await expect(operation()).rejects.toThrow('Solo Administración');
+    expect(query.insert).not.toHaveBeenCalled();
+    expect(query.update).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+    await expect(service.saveModule({ id: 'admin', role: 'admin' } as any, 'course', module)).resolves.toEqual({ id: 'saved' });
   });
 });

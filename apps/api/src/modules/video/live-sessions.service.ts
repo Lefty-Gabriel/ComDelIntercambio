@@ -60,7 +60,7 @@ export class LiveSessionsService {
   meetingPasscode?: string | null;
     },
   ): Promise<LiveSession> {
-    await this.assertCanManageCourse(user, input.courseId);
+    await this.courses.assertCanManageCourse(input.courseId, user);
 
     const id = randomUUID();
     const { data, error } = await this.supabase.client
@@ -95,7 +95,7 @@ export class LiveSessionsService {
     meetingId?: string | null; meetingPasscode?: string | null;
   }): Promise<LiveSession> {
     const row = await this.getRowOrFail(id);
-    await this.assertCanManageCourse(user, row.course_id);
+    await this.courses.assertCanManageCourse(row.course_id, user);
     if (input.courseId !== row.course_id)
       throw new BadRequestException('No se puede cambiar el curso de una clase existente');
     if (row.status === 'ended')
@@ -152,7 +152,7 @@ export class LiveSessionsService {
     details: { meetingId?: string; meetingPasscode?: string } = {},
   ): Promise<LiveSession> {
     const row = await this.getRowOrFail(id);
-    await this.assertCanManageCourse(user, row.course_id);
+    await this.courses.assertCanManageCourse(row.course_id, user);
     const { data, error } = await this.supabase.client
       .schema('video')
       .from('live_sessions')
@@ -180,7 +180,7 @@ export class LiveSessionsService {
 
   async end(user: AuthenticatedUser, id: string): Promise<LiveSession> {
     const row = await this.getRowOrFail(id);
-    await this.assertCanManageCourse(user, row.course_id);
+    await this.courses.assertCanManageCourse(row.course_id, user);
 
     const { data, error } = await this.supabase.client
       .schema('video')
@@ -194,20 +194,6 @@ export class LiveSessionsService {
       throw new BadRequestException(error?.message ?? 'Could not end session');
     }
     return this.mapSession(data as LiveSessionRow);
-  }
-
-  private async assertCanManageCourse(
-    user: AuthenticatedUser,
-    courseId: string,
-  ): Promise<void> {
-    if (user.role === 'admin') return;
-    if (user.role === 'mentor') {
-      const docenteId = await this.courses.getCourseDocenteId(courseId);
-      if (docenteId === user.id) return;
-    }
-    throw new ForbiddenException(
-      'You cannot manage live sessions for this course',
-    );
   }
 
   private async assertCanView(

@@ -15,6 +15,7 @@ describe('administrative content and access boundaries', () => {
           service.saveModule(actor, 'course', { title: 'Module', position: 0 }),
         () => service.saveLesson(actor, 'module', {} as any),
         () => service.listAccess(actor, {}),
+        () => service.listModules(actor, 'course'),
         () => service.grantAccess(actor, {} as any),
       ])
         await expect(operation()).rejects.toThrow();
@@ -31,6 +32,31 @@ describe('administrative content and access boundaries', () => {
         expiresAt: '2020-01-01T00:00:00Z',
       }),
     ).rejects.toThrow('futura');
+  });
+  it('rejects a module from another program when editing an enrollment', async () => {
+    const update = vi.fn();
+    const enrollment = { select: () => enrollment, eq: () => enrollment,
+      maybeSingle: async () => ({ data: { course_id: 'course' } }), update };
+    const modules = { select: () => modules, eq: () => modules,
+      in: async () => ({ data: [] }) };
+    const service = new AdministrationService({
+      client: { schema: () => ({ from: (table: string) => table === 'enrollments' ? enrollment : modules }) },
+    } as any);
+    await expect(service.updateAccess(admin, 'enrollment', {
+      accessType: 'full', status: 'active', moduleIds: ['another-course-module'],
+    })).rejects.toThrow('módulos de este programa');
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('preserves the selected modules on changes that omit the module field', async () => {
+    const query: any = { eq: () => query, select: () => query,
+      single: async () => ({ data: { id: 'enrollment' } }) };
+    const update = vi.fn(() => query);
+    const service = new AdministrationService({
+      client: { schema: () => ({ from: () => ({ update }) }) },
+    } as any);
+    await service.updateAccess(admin, 'enrollment', { accessType: 'full', status: 'suspended' });
+    expect(update.mock.calls[0][0]).not.toHaveProperty('allowed_module_ids');
   });
   it('rejects linking a video from another course', async () => {
     const query: any = {
@@ -81,6 +107,8 @@ describe('administrative content and access boundaries', () => {
         data:
           table === 'profiles'
             ? { role: 'estudiante' }
+            : table === 'courses'
+            ? { docente_id: 'mentor', category: 'Mentorías para becas' }
             : {
                 id: 'enrollment',
                 course_id: 'course',
@@ -100,7 +128,6 @@ describe('administrative content and access boundaries', () => {
         }),
       },
     } as any);
-    vi.spyOn(courses, 'getCourseDocenteId').mockResolvedValue('mentor');
     await expect(
       courses.enroll('course', 'student', {
         id: 'mentor',

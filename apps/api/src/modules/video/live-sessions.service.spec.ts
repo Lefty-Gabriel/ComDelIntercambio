@@ -1,7 +1,13 @@
 import { LiveSessionsService } from './live-sessions.service.js';
 import { ForbiddenException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.types.js';
+import { CoursesService } from '../courses/courses.service.js';
 const actor = (role: string) => ({ id: 'mentor', role }) as AuthenticatedUser;
+function courseAccess(teacher = 'mentor', category = '') {
+  const query = { select: () => query, eq: () => query,
+    maybeSingle: async () => ({ data: { docente_id: teacher, category } }) };
+  return new CoursesService({ client: { schema: () => ({ from: () => query }) } } as any);
+}
 describe('provider-free session scheduling', () => {
   const row = {
     id: 'session',
@@ -20,7 +26,7 @@ describe('provider-free session scheduling', () => {
     };
     const service = new LiveSessionsService(
       { client: { schema: () => ({ from: () => query }) } } as any,
-      { getCourseDocenteId: async () => 'mentor' } as any,
+      courseAccess(),
     );
     return { service, insert };
   }
@@ -54,7 +60,7 @@ describe('Zoom link updates', () => {
     const update = vi.fn();
     const service = new LiveSessionsService(
       { client: { schema: () => ({ from: () => ({ update }) }) } } as any,
-      { getCourseDocenteId: async () => 'other-mentor' } as any,
+      courseAccess('other-mentor'),
     );
     vi.spyOn(service as any, 'getRowOrFail').mockResolvedValue({
       course_id: 'course',
@@ -71,14 +77,14 @@ describe('Zoom link updates', () => {
 });
 
 describe('scheduled class editing', () => {
-  function setup(teacher = 'mentor', status = 'scheduled') {
+  function setup(teacher = 'mentor', status = 'scheduled', category = '') {
     const row = { id: 'session', course_id: 'course', title: 'Updated', status,
       scheduled_at: '2099-11-01T15:00:00Z', duration_minutes: 90, join_url: null };
     const query: any = { update: vi.fn(() => query), eq: () => query,
       select: () => query, single: async () => ({ data: row, error: null }) };
     const service = new LiveSessionsService(
       { client: { schema: () => ({ from: () => query }) } } as any,
-      { getCourseDocenteId: async () => teacher } as any);
+      courseAccess(teacher, category));
     vi.spyOn(service as any, 'getRowOrFail').mockResolvedValue(row);
     return { service, query, input: { courseId: 'course', title: row.title,
       scheduledAt: row.scheduled_at, durationMinutes: 90, joinUrl: '' } };
@@ -101,6 +107,19 @@ describe('scheduled class editing', () => {
     const { service, query, input } = setup('other');
     await expect(service.update(actor('mentor'), 'session', input)).rejects.toBeInstanceOf(ForbiddenException);
     expect(query.update).not.toHaveBeenCalled();
+  });
+  it('keeps business live sessions editable only by administrators', async () => {
+    const { service, query, input } = setup('mentor', 'scheduled', 'Emprendimiento');
+    const mentor = actor('mentor');
+    for (const operation of [
+      () => service.create(mentor, input),
+      () => service.update(mentor, 'session', input),
+      () => service.updateJoinLink(mentor, 'session', null),
+      () => service.end(mentor, 'session'),
+    ]) await expect(operation()).rejects.toThrow('Solo Administración');
+    expect(query.update).not.toHaveBeenCalled();
+    await expect(service.update(actor('admin'), 'session', input)).resolves.toMatchObject({ id: 'session' });
+    expect(query.update).toHaveBeenCalledOnce();
   });
   it('rejects moving a class or editing an ended class', async () => {
     const { service, query, input } = setup();

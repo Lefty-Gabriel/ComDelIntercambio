@@ -61,6 +61,13 @@ export class AdministrationController {
   ) {
     return this.administration.saveModule(user, id, dto);
   }
+  @Get('courses/:courseId/modules')
+  modules(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('courseId', ParseUUIDPipe) id: string,
+  ) {
+    return this.administration.listModules(user, id);
+  }
   @Patch('courses/:courseId/modules/:id')
   @Roles('admin', 'mentor') editModule(
     @CurrentUser() user: AuthenticatedUser,

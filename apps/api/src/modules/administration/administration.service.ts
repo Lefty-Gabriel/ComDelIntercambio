@@ -9,6 +9,8 @@ import { extname } from 'node:path';
 import { SupabaseService } from '../../common/supabase/supabase.service.js';
 import type { AuthenticatedUser } from '../auth/auth.types.js';
 import type { CreateCourseDto } from '../courses/dto/create-course.dto.js';
+import { isMissingModuleColumn } from '../courses/module-access-schema.js';
+import { assertCourseManagement } from '../courses/course-management.js';
 import type {
   MentorProfileDto,
   AccessInputDto,
@@ -38,8 +40,7 @@ export class AdministrationService {
   private async assertCourseEditor(user: AuthenticatedUser, courseId: string) {
     if (!['admin', 'mentor'].includes(user.role)) throw new ForbiddenException('Academic editing access required');
     const course = await this.course(courseId);
-    if (user.role !== 'admin' && course.docente_id !== user.id)
-      throw new ForbiddenException('Solo puedes editar el contenido de tus cursos asignados');
+    assertCourseManagement(user, course);
     return course;
   }
   private async assertLessonEditor(user: AuthenticatedUser, lessonId: string) {
@@ -52,6 +53,9 @@ export class AdministrationService {
     return this.supabase.client.schema('courses').from(table);
   }
   private failure(error: any) {
+    if (isMissingModuleColumn(error)) {
+      throw new BadRequestException('Actualiza la base de datos para configurar el acceso por módulos.');
+    }
     throw new BadRequestException(
       error?.code === '23505'
         ? 'La posicion o el video ya esta utilizado. Revisa los datos y vuelve a guardar.'
@@ -340,17 +344,19 @@ export class AdministrationService {
   async listAccess(user: AuthenticatedUser, input: ListAccessDto) {
     this.admin(user);
     const page = input.page || 0;
-    let query = this.db('enrollments').select(
-      'id,course_id,student_id,status,access_type,expires_at,created_at,suspension_count',
-      { count: 'exact' },
-    );
-    if (input.courseId) query = query.eq('course_id', input.courseId);
-    if (input.studentId) query = query.eq('student_id', input.studentId);
-    const { data, error, count } = await query
-      .order('created_at', { ascending: false })
-      .range(page * 50, page * 50 + 49);
+    const columns = 'id,course_id,student_id,status,access_type,expires_at,created_at,suspension_count';
+    const list = (selection: string) => {
+      let query = this.db('enrollments').select(selection, { count: 'exact' });
+      if (input.courseId) query = query.eq('course_id', input.courseId);
+      if (input.studentId) query = query.eq('student_id', input.studentId);
+      return query.order('created_at', { ascending: false }).range(page * 50, page * 50 + 49);
+    };
+    let result = await list(columns + ',allowed_module_ids');
+    const moduleAccessAvailable = !isMissingModuleColumn(result.error);
+    if (!moduleAccessAvailable) result = await list(columns);
+    const { data, error, count } = result;
     if (error) this.failure(error);
-    return { items: data || [], total: count || 0, page };
+    return { items: data || [], total: count || 0, page, moduleAccessAvailable };
   }
   private validity(input: AccessInputDto) {
     if (
@@ -362,6 +368,31 @@ export class AdministrationService {
         'La vigencia del acceso activo debe ser futura',
       );
   }
+  async listModules(user: AuthenticatedUser, courseId: string) {
+    this.admin(user);
+    const { data, error } = await this.db('course_modules')
+      .select('id,title')
+      .eq('course_id', courseId)
+      .order('position');
+    if (error) this.failure(error);
+    return data ?? [];
+  }
+
+  private async moduleScope(courseId: string, moduleIds: string[] | null | undefined) {
+    // Omission preserves an existing selection on updates from older callers.
+    if (moduleIds === undefined) return {};
+    if (moduleIds?.length) {
+      const { data, error } = await this.db('course_modules')
+        .select('id')
+        .eq('course_id', courseId)
+        .in('id', moduleIds);
+      if (error) this.failure(error);
+      if (data?.length !== moduleIds.length)
+        throw new BadRequestException('Selecciona únicamente módulos de este programa');
+    }
+    return { allowed_module_ids: moduleIds };
+  }
+
   async grantAccess(user: AuthenticatedUser, input: GrantAccessDto) {
     this.admin(user);
     this.validity(input);
@@ -375,6 +406,7 @@ export class AdministrationService {
     if (pe) this.failure(pe);
     if (student?.role !== 'estudiante')
       throw new BadRequestException('Selecciona una cuenta de estudiante');
+    const scope = await this.moduleScope(input.courseId, input.moduleIds);
     const { data, error } = await this.db('enrollments')
       .upsert(
         {
@@ -384,6 +416,7 @@ export class AdministrationService {
           access_type: input.accessType,
           expires_at: input.expiresAt || null,
           granted_by: user.id,
+          ...scope,
         },
         { onConflict: 'course_id,student_id' },
       )
@@ -399,12 +432,23 @@ export class AdministrationService {
   ) {
     this.admin(user);
     this.validity(input);
+    let scope = {};
+    if (input.moduleIds !== undefined) {
+      const { data: enrollment, error } = await this.db('enrollments')
+        .select('course_id')
+        .eq('id', id)
+        .maybeSingle();
+      if (error) this.failure(error);
+      if (!enrollment) throw new NotFoundException('Acceso no encontrado');
+      scope = await this.moduleScope(enrollment.course_id, input.moduleIds);
+    }
     const { data, error } = await this.db('enrollments')
       .update({
         status: input.status,
         access_type: input.accessType,
         expires_at: input.expiresAt || null,
         granted_by: user.id,
+        ...scope,
       })
       .eq('id', id)
       .select('*')

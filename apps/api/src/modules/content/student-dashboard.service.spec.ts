@@ -128,10 +128,55 @@ describe('StudentDashboardService', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  it('loads lessons and materials only from the assigned modules', async () => {
+    const rows = [{
+      allowed_module_ids: ['allowed'],
+      course: { id: 'course-1', title: 'Program', created_at: '2026-12-04' },
+    }];
+    const query: any = { select: () => query, eq: () => query,
+      then: (resolve: any) => Promise.resolve({ data: rows, error: null }).then(resolve) };
+    const service: any = new StudentDashboardService(
+      { client: { schema: () => ({ from: () => query }) } } as any, {} as any,
+    );
+    const allowed = { id: 'allowed', course_id: 'course-1', title: 'Allowed', position: 0 };
+    service.loadModules = async () => [allowed, { ...allowed, id: 'hidden' }];
+    service.loadLessons = vi.fn().mockResolvedValue([]);
+    for (const method of ['loadAssignedMentor', 'loadUpcomingClasses', 'loadAnnouncements',
+      'loadProgress', 'loadResources', 'loadNotes', 'loadQuestions']) service[method] = async () => [];
+    const dashboard = await service.getDashboard(student);
+    expect(service.loadLessons).toHaveBeenCalledWith([allowed]);
+    expect(dashboard.courses[0].modules.map((module: any) => module.id)).toEqual(['allowed']);
+  });
+
+  it.each([true, false])('restores the older enrollment query only on a legacy database (%s)', async (legacy) => {
+    const selections: string[] = [];
+    const rows = [{ course: { id: 'course-1', title: 'Course', created_at: '2026-12-04' } }];
+    const query: any = { eq: () => query, select: (columns: string) => {
+      selections.push(columns);
+      return query;
+    }, then: (resolve: any) => Promise.resolve(selections.at(-1)?.includes('allowed_module_ids')
+      ? { data: null, error: { code: '42703', message: 'column active_enrollments.allowed_module_ids does not exist' } }
+      : { data: rows, error: null }).then(resolve) };
+    const service: any = new StudentDashboardService(
+      { client: { schema: () => ({ from: () => query }) } } as any,
+      { isLegacyModuleSchema: async () => legacy } as any,
+    );
+    for (const method of ['loadModules', 'loadLessons', 'loadResources', 'loadProgress', 'loadNotes',
+      'loadQuestions', 'loadAssignedMentor', 'loadUpcomingClasses', 'loadAnnouncements']) service[method] = async () => [];
+    const dashboard = service.getDashboard(student);
+    if (legacy) {
+      expect((await dashboard).courses[0].id).toBe('course-1');
+      expect(selections).toHaveLength(2);
+    } else {
+      await expect(dashboard).rejects.toBeInstanceOf(BadRequestException);
+      expect(selections).toHaveLength(1);
+    }
+  });
+
   it('rejects progress updates outside enrolled courses', async () => {
     const { database } = progressPersistence();
     const service = new StudentDashboardService(database, {
-      isEnrolled: async () => false,
+      contentEnrollment: async () => null,
     } as any);
 
     await expect(
@@ -142,7 +187,7 @@ describe('StudentDashboardService', () => {
   it('persists progress for an enrolled student', async () => {
     const { database, getSavedProgress } = progressPersistence();
     const service = new StudentDashboardService(database, {
-      isEnrolled: async () => true,
+      contentEnrollment: async () => ({ allowed_module_ids: null }),
     } as any);
 
     const result = await service.updateLessonProgress(
@@ -162,7 +207,7 @@ describe('StudentDashboardService', () => {
   it('rejects resource access outside enrolled courses', async () => {
     const { database } = resourcePersistence();
     const service = new StudentDashboardService(database, {
-      isEnrolled: async () => false,
+      contentEnrollment: async () => null,
     } as any);
 
     await expect(
@@ -170,10 +215,19 @@ describe('StudentDashboardService', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  it('denies a direct material request for a module excluded from the enrollment', async () => {
+    const { database, getRequestedBucket } = resourcePersistence();
+    const service = new StudentDashboardService(database, {
+      contentEnrollment: async () => ({ allowed_module_ids: ['another-module'] }),
+    } as any);
+    await expect(service.getResourceAccess(student, 'resource-1')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(getRequestedBucket()).toBe('');
+  });
+
   it('creates a temporary URL for a private course resource', async () => {
     const { database, getRequestedBucket } = resourcePersistence();
     const service = new StudentDashboardService(database, {
-      isEnrolled: async () => true,
+      contentEnrollment: async () => ({ allowed_module_ids: ['module-1'] }),
     } as any);
 
     const result = await service.getResourceAccess(student, 'resource-1');
@@ -191,7 +245,7 @@ describe('StudentDashboardService', () => {
       externalUrl: 'javascript:alert(1)',
     });
     const service = new StudentDashboardService(database, {
-      isEnrolled: async () => true,
+      contentEnrollment: async () => ({ allowed_module_ids: null }),
     } as any);
 
     await expect(

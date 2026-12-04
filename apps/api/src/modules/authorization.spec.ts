@@ -25,7 +25,7 @@ const row = {
   role: 'estudiante',
   course: { id: 'course', title: 'Course' },
 };
-function persistence() {
+function persistence(canViewRecording = true) {
   let activeTable = '';
   const query: any = {
     // Supabase query builders intentionally implement the PromiseLike contract.
@@ -50,6 +50,7 @@ function persistence() {
   return {
     client: {
       schema: () => ({
+        rpc: () => ({ maybeSingle: async () => ({ data: canViewRecording ? row : null, error: null }) }),
         from: (table: string) => {
           activeTable = table;
           return query;
@@ -187,6 +188,17 @@ describe('four-role authorization', () => {
       const db = {
         client: {
           schema: (schema: string) => ({
+            rpc: (name: string, { p_student_id }: { p_student_id: string }) => {
+              expect(schema).toBe('courses');
+              expect(name).toBe('student_recordings');
+              const enrollments = tables['courses.active_enrollments'];
+              return { order: async () => ({
+                data: tables['video.videos'].filter((video) => enrollments.some((enrollment) =>
+                  enrollment.student_id === p_student_id && enrollment.course_id === video.course_id
+                  && enrollment.can_view_recordings)),
+                error: null,
+              }) };
+            },
             from: (table: string) => {
               let rows = [...tables[`${schema}.${table}`]];
               const query: any = {
@@ -228,10 +240,8 @@ describe('four-role authorization', () => {
     },
   );
   it('denies support every video and live-session action, including scheduling', async () => {
-    const courses = {
-      isEnrolled: async () => true,
-      getCourseDocenteId: async () => 'person',
-    } as any;
+    const courses = new CoursesService(persistence());
+    vi.spyOn(courses, 'isEnrolled').mockResolvedValue(true);
     const videos = new VideosService(persistence(), courses, {} as any);
     const sessions = new LiveSessionsService(persistence(), courses);
     const actor = user('soporte');
@@ -288,7 +298,7 @@ describe('four-role authorization', () => {
         isEnrolled: async () => enrolled,
       } as any;
       return kind === 'videos'
-        ? new VideosService(persistence(), courses, {} as any)
+        ? new VideosService(persistence(enrolled), courses, {} as any)
         : new LiveSessionsService(persistence(), courses);
     }
     it.each(['soporte', 'owner'])(
