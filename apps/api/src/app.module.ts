@@ -16,6 +16,7 @@ import { GradesModule } from './modules/grades/grades.module.js';
 import { ForumsModule } from './modules/forums/forums.module.js';
 import { TicketsModule } from './modules/tickets/tickets.module.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
+import { HotmartModule } from './modules/payments/hotmart.module.js';
 
 @Module({
   imports: [
@@ -36,6 +37,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
     ForumsModule,
     NotificationsModule,
     TicketsModule,
+    HotmartModule,
   ],
   controllers: [AppController, HealthController],
   providers: [AppService],

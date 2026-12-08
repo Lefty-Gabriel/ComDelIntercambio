@@ -138,6 +138,17 @@ Supabase local lee la plantilla de `supabase/config.toml` y muestra los correos 
 
 Añade el dominio remitente en Resend, publica los registros indicados en **Domains** y espera el estado **Verified**. Mantén desactivado el seguimiento de clics para que el enlace a `/activar-cuenta` apunte directamente al portal. [Verificar un dominio en Resend](https://resend.com/docs/add-a-domain) · [Seguimiento de enlaces](https://resend.com/docs/dashboard/domains/tracking)
 
+## Pagos con Hotmart
+
+1. Aplica `20261204000300_hotmart_payments.sql` a la base de datos vinculada y despliega la API y el frontend.
+2. En Hotmart, crea una oferta de pago único y completa su descripción para que el webhook incluya el código de la oferta. Copia el enlace directo de la oferta de `pay.hotmart.com` con el parámetro `off`. El UCODE del producto corresponde al campo `data.product.ucode` del webhook. [Ofertas de Hotmart](https://developers.hotmart.com/docs/en/v1/product/product-offers) · [Datos del webhook](https://developers.hotmart.com/docs/es/2.0.0/webhook/purchase-webhook/)
+3. En Hotmart, abre **Herramientas → Webhook**. Configura la versión **2.0.0** para el producto y añade la URL pública de la API con la ruta `/payments/hotmart/webhook`. Selecciona `PURCHASE_APPROVED`, `PURCHASE_REFUNDED`, `PURCHASE_CHARGEBACK` y `PURCHASE_CANCELED`. Guarda el Hottok de la cuenta en la variable `HOTMART_WEBHOOK_TOKEN` del servidor de la API. [Configurar el webhook en Hotmart](https://suportehotmart.zendesk.com/hc/es-es/articles/360001491352--C%C3%B3mo-configuro-la-API-de-mi-producto-usando-el-Webhook-Postback)
+4. En la plataforma entra como administrador a **Cursos y programas → Editar contenido → Información del curso → Pagos con Hotmart**. Guarda el UCODE, el enlace y la duración en días. Prueba la confirmación con una cuenta de estudiante verificada en un entorno de pruebas antes de marcar **Mostrar oferta en Mis programas**.
+
+El estudiante paga en el sitio de Hotmart con el correo de su cuenta. El acceso vence según la fecha de aprobación y la duración guardada para la compra. Los reembolsos, contracargos y cancelaciones suspenden el acceso automático cuando no queda otra compra vigente. Los cambios hechos desde **Accesos por programa** tienen prioridad.
+
+Si una compra queda en **Últimas compras por revisar**, Administración puede consultar su referencia en Hotmart. Si el correo corresponde a una cuenta que aún no se ha activado, activa la cuenta por el flujo habitual y reenvía el evento de aprobación desde Hotmart. Si se usó otro correo o ya existe un acceso manual, verifica la compra y ajusta el acceso desde **Accesos por programa**. Para cerrar la venta, desactiva la oferta también en Hotmart.
+
 ## Scripts (raiz)
 
 | Script            | Que hace                                   |
